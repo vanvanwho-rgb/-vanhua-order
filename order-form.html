@@ -1,0 +1,1491 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>vanhua 叫貨表</title>
+
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@300;400;500&family=Inter:wght@300;400;500;600&display=swap" rel="stylesheet" />
+
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          fontFamily: {
+            serif: ['Playfair Display', 'serif'],
+            sans: ['Inter', 'Helvetica', 'sans-serif'],
+          },
+        },
+      },
+    };
+  </script>
+
+  <style>
+    .tabular { font-variant-numeric: tabular-nums; }
+
+    /* Remove number input spinners */
+    input[type="number"]::-webkit-inner-spin-button,
+    input[type="number"]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+
+    /* Inline edit input */
+    .ei {
+      width: 100%;
+      border: 1px solid #D4A0A0;
+      border-radius: 6px;
+      padding: 3px 7px;
+      font-size: 12px;
+      font-family: 'Inter', sans-serif;
+      background: #fffaf8;
+      outline: none;
+      transition: border-color 0.15s;
+    }
+    .ei:focus { border-color: #7B2D3E; }
+
+    /* Row hover */
+    .orow { transition: background-color 0.12s ease; }
+    .orow:hover { background-color: #f6f2ef !important; }
+
+    /* Fade-slide in */
+    .fade-in { animation: fi 0.2s ease; }
+    @keyframes fi { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }
+
+    /* Modal */
+    .overlay {
+      position: fixed; inset: 0;
+      background: rgba(44, 26, 29, 0.35);
+      backdrop-filter: blur(4px);
+      z-index: 100;
+      display: flex; align-items: center; justify-content: center;
+      padding: 16px;
+    }
+
+    /* Autocomplete dropdown */
+    .ac-drop {
+      position: absolute;
+      top: calc(100% + 4px);
+      left: 0; right: 0;
+      z-index: 9999;
+      background: #fff;
+      border: 1px solid #EEE8E2;
+      border-radius: 12px;
+      box-shadow: 0 8px 32px rgba(44,26,29,.14);
+      max-height: 220px;
+      overflow-y: auto;
+      overflow-x: hidden;
+    }
+    .ac-item {
+      padding: 9px 14px;
+      cursor: pointer;
+      font-size: 13px;
+      color: #4B3A3A;
+      transition: background 0.1s;
+      line-height: 1.4;
+    }
+    .ac-item:hover, .ac-item.active { background: #FDF6F0; color: #52171C; }
+    .ac-item .sub { font-size: 10px; color: #aaa; margin-top: 1px; }
+    mark { background: #F9E2DB; color: #52171C; border-radius: 3px; padding: 0 2px; font-style: normal; }
+
+    /* Auto-filled field */
+    .ei-filled { background: #FFF5F0 !important; border-color: #E8C4C0 !important; color: #52171C; }
+
+    /* iOS 防止 input focus 自動放大（字體需 ≥ 16px） */
+    @media (max-width: 767px) {
+      input, select, textarea { font-size: 16px !important; }
+    }
+
+    @media print {
+      body { background: #fff !important; }
+      .np { display: none !important; }
+      .ps { box-shadow: none !important; border: 1px solid #e5e7eb !important; }
+    }
+  </style>
+</head>
+
+<body class="bg-[#F7F5F2] min-h-screen font-sans antialiased">
+  <div id="root"></div>
+
+  <!-- PDF export libs -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+
+  <script src="https://unpkg.com/react@18/umd/react.development.js" crossorigin></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js" crossorigin></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+  <script type="text/babel">
+    const { useState, useMemo, useCallback, useRef, useEffect } = React;
+
+    // ════════════════════════════════════════════════════════════════
+    //  PDF Export
+    //  1. html2canvas 將可列印區塊截圖
+    //  2. jsPDF 包成 A4 PDF（自動分頁）
+    //  3. showSaveFilePicker → OS 原生「另存新檔」對話框
+    //     第一次：手動導覽到 vanhua+hus / 叫貨表 資料夾
+    //     之後：Chrome/Edge 通常記住上次路徑
+    //  Fallback（Safari / Firefox）：直接下載到 Downloads 資料夾
+    // ════════════════════════════════════════════════════════════════
+    async function exportPdf(order, el) {
+      const filename = `叫貨表_${order.id}.pdf`;
+
+      // ── 1. 截圖 ──────────────────────────────────────────────────
+      const canvas = await html2canvas(el, {
+        scale: 2,
+        backgroundColor: '#ffffff',
+        useCORS: true,
+        logging: false,
+      });
+
+      // ── 2. 轉 A4 PDF（多頁處理）──────────────────────────────────
+      const { jsPDF } = window.jspdf;
+      const pdf    = new jsPDF({ orientation: 'p', unit: 'mm', format: 'a4' });
+      const pageW  = pdf.internal.pageSize.getWidth();   // 210 mm
+      const pageH  = pdf.internal.pageSize.getHeight();  // 297 mm
+
+      // 每個像素對應多少 mm（保持原始比例）
+      const scale    = pageW / canvas.width;
+      // 一頁可容納的像素高度
+      const pageH_px = Math.round(pageH / scale);
+
+      let srcY    = 0;
+      let pageNum = 0;
+
+      while (srcY < canvas.height) {
+        // 實際這一片的像素高度（最後一片可能不足一頁）
+        const sliceH = Math.min(pageH_px, canvas.height - srcY);
+
+        // slice canvas 只開 sliceH 高，不填白邊 → 避免比例失真
+        const slice = document.createElement('canvas');
+        slice.width  = canvas.width;
+        slice.height = sliceH;
+        slice.getContext('2d').drawImage(
+          canvas, 0, srcY, canvas.width, sliceH,
+                  0, 0,    canvas.width, sliceH
+        );
+
+        if (pageNum > 0) pdf.addPage();
+
+        // 顯示高度 = sliceH × scale，比例與截圖完全一致
+        const imgH = sliceH * scale;
+        pdf.addImage(slice.toDataURL('image/jpeg', 0.92), 'JPEG', 0, 0, pageW, imgH);
+
+        srcY += sliceH;
+        pageNum++;
+      }
+
+      // ── 3. 存檔 ──────────────────────────────────────────────────
+      const blob = pdf.output('blob');
+
+      if ('showSaveFilePicker' in window) {
+        try {
+          const fh = await window.showSaveFilePicker({
+            suggestedName: filename,
+            types: [{ description: 'PDF 檔案', accept: { 'application/pdf': ['.pdf'] } }],
+          });
+          const w = await fh.createWritable();
+          await w.write(blob);
+          await w.close();
+        } catch (e) {
+          // 使用者取消對話框 → 不做任何事；其他錯誤 → fallback 下載
+          if (e.name !== 'AbortError') pdf.save(filename);
+        }
+      } else {
+        // Safari / Firefox fallback
+        pdf.save(filename);
+      }
+    }
+
+    // ════════════════════════════════════════════════════════════════
+    //  Image Export（手機用：下載 PNG 到相簿）
+    // ════════════════════════════════════════════════════════════════
+    async function exportImage(order, el) {
+      const canvas = await html2canvas(el, {
+        scale: 2,
+        backgroundColor: '#ffffff',
+        useCORS: true,
+        logging: false,
+      });
+      const blob = await new Promise((res) => canvas.toBlob(res, 'image/png'));
+      const url  = URL.createObjectURL(blob);
+      const a    = document.createElement('a');
+      a.href     = url;
+      a.download = `叫貨表_${order.id}.png`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+    }
+
+    // ════════════════════════════════════════════════════════════════
+    //  Google Apps Script Integration Layer
+    //  ── 將 GAS_URL 替換為你部署的 Apps Script doGet/doPost URL ──
+    // ════════════════════════════════════════════════════════════════
+    const GAS_URL = 'https://script.google.com/macros/s/AKfycbzdkTK0sJCEL4HPney_pGHYCIfvmmDFRiYT0ZpAxR-byqdgwHF4K8san8t8m7YNMith/exec';
+    const IS_STUB = GAS_URL === 'YOUR_APPS_SCRIPT_URL_HERE';
+
+    async function gasGet(action) {
+      const res = await fetch(`${GAS_URL}?action=${action}`);
+      const data = await res.json();
+      if (data.error) throw new Error(data.error);
+      return data;
+    }
+
+    async function gasPost(body) {
+      const res = await fetch(GAS_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain' },
+        body: JSON.stringify(body),
+      });
+      const data = await res.json();
+      if (data.error) throw new Error(data.error);
+      return data;
+    }
+
+    /** 取得所有叫貨單 */
+    async function gasGetOrders() {
+      if (IS_STUB) return [];
+      return gasGet('getOrders');
+    }
+
+    /** 取得成本總表原物料（HUA） */
+    async function gasGetMaterials() {
+      if (IS_STUB) return null; // null → 使用內建 MATERIALS_DB
+      return gasGet('getMaterials');
+    }
+
+    /** 新增或更新叫貨單（upsert by id） */
+    async function gasSaveOrder(order) {
+      if (IS_STUB) { console.log('[stub] saveOrder', order.id); return; }
+      return gasPost({ action: 'saveOrder', order });
+    }
+
+    /** 刪除叫貨單 */
+    async function gasDeleteOrder(orderId) {
+      if (IS_STUB) { console.log('[stub] deleteOrder', orderId); return; }
+      return gasPost({ action: 'deleteOrder', orderId });
+    }
+
+    // ════════════════════════════════════════════════════════════════
+    //  Mock Data
+    // ════════════════════════════════════════════════════════════════
+    /**
+     * Order shape:
+     * { id, date, status: 'draft'|'submitted', note, rows: Row[] }
+     *
+     * Row shape:
+     * { id, vendor, materialName, spec, quantity, unit, unitPrice }
+     * subtotal is always derived: quantity × unitPrice
+     */
+    const MOCK_ORDERS = [
+      {
+        id: 'ORD-2026-001',
+        date: '2026/05/07',
+        status: 'draft',
+        note: '',
+        rows: [
+          { id: 'r1', vendor: '聯馥食品', materialName: '法國 AOP 奶油',     spec: '500g／塊',       quantity: 10, unit: '塊', unitPrice: 185 },
+          { id: 'r2', vendor: '聯馥食品', materialName: '動物性鮮奶油 35%', spec: '1L／盒',          quantity: 6,  unit: '盒', unitPrice: 220 },
+          { id: 'r3', vendor: '日岱企業', materialName: '馬斯卡彭乳酪',     spec: '500g／盒',       quantity: 4,  unit: '盒', unitPrice: 310 },
+          { id: 'r4', vendor: '和興農產', materialName: '台灣鳳梨果泥',     spec: '1kg／包，冷凍',  quantity: 3,  unit: '包', unitPrice: 260 },
+          { id: 'r5', vendor: '嘉統食品', materialName: '赤藻糖醇',         spec: '1kg／袋',        quantity: 5,  unit: '袋', unitPrice: 390 },
+        ],
+      },
+      {
+        id: 'ORD-2026-002',
+        date: '2026/04/28',
+        status: 'submitted',
+        note: '已於 04/28 傳真確認',
+        rows: [
+          { id: 'r6', vendor: '聯馥食品', materialName: '無鹽奶油',       spec: '250g／塊',  quantity: 8,  unit: '塊', unitPrice: 120 },
+          { id: 'r7', vendor: '嘉統食品', materialName: '低筋麵粉',       spec: '1kg／包',   quantity: 10, unit: '包', unitPrice: 85  },
+          { id: 'r8', vendor: '和興農產', materialName: '新鮮百香果汁',   spec: '500ml／瓶', quantity: 6,  unit: '瓶', unitPrice: 180 },
+        ],
+      },
+    ];
+
+    // ════════════════════════════════════════════════════════════════
+    //  Helpers
+    // ════════════════════════════════════════════════════════════════
+    const fmtN  = (n) => Number(n).toLocaleString('zh-TW');
+    const sub   = (qty, price) => Math.round(Number(qty) * Number(price));
+    const uid   = () => `r_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    const fmtDate = (d) => {
+      if (!d) return '';
+      if (/^\d{4}\/\d{2}\/\d{2}$/.test(String(d))) return String(d);
+      const dt = new Date(d);
+      if (isNaN(dt)) return String(d);
+      return `${dt.getFullYear()}/${String(dt.getMonth()+1).padStart(2,'0')}/${String(dt.getDate()).padStart(2,'0')}`;
+    };
+    const today = () => {
+      const d = new Date();
+      return `${d.getFullYear()}/${String(d.getMonth()+1).padStart(2,'0')}/${String(d.getDate()).padStart(2,'0')}`;
+    };
+    const nextOrderId = (orders) => {
+      const yr = new Date().getFullYear();
+      const n  = String(orders.length + 1).padStart(3, '0');
+      return `ORD-${yr}-${n}`;
+    };
+    /** [[vendor, rows[]], ...] in insertion order */
+    function byVendor(rows) {
+      const map = new Map();
+      rows.forEach((r) => {
+        if (!map.has(r.vendor)) map.set(r.vendor, []);
+        map.get(r.vendor).push(r);
+      });
+      return [...map.entries()];
+    }
+
+    // ════════════════════════════════════════════════════════════════
+    //  Materials Database  (成本總表 mock)
+    //  未來替換為：gasGetMaterials() → fetch from Google Sheet
+    //  欄位對應：vendor=廠商, materialName=原物料名稱, spec=規格, unit=單位, unitPrice=單價
+    // ════════════════════════════════════════════════════════════════
+    const MATERIALS_DB = [
+      { vendor: '冠南食品', materialName: '蔓越莓果泥',      spec: '1kg／包',        unit: '包', unitPrice: 320 },
+      { vendor: '冠南食品', materialName: '草莓果泥',        spec: '1kg／包',        unit: '包', unitPrice: 280 },
+      { vendor: '冠南食品', materialName: '荔枝果泥',        spec: '1kg／包',        unit: '包', unitPrice: 260 },
+      { vendor: '冠南食品', materialName: '芒果果泥',        spec: '1kg／包',        unit: '包', unitPrice: 240 },
+      { vendor: '冠南食品', materialName: '百香果果泥',      spec: '1kg／包',        unit: '包', unitPrice: 255 },
+      { vendor: '聯馥食品', materialName: '法國 AOP 奶油',   spec: '500g／塊',       unit: '塊', unitPrice: 185 },
+      { vendor: '聯馥食品', materialName: '動物性鮮奶油 35%',spec: '1L／盒',         unit: '盒', unitPrice: 220 },
+      { vendor: '聯馥食品', materialName: '無鹽奶油',        spec: '250g／塊',       unit: '塊', unitPrice: 120 },
+      { vendor: '聯馥食品', materialName: '發酵奶油',        spec: '250g／塊',       unit: '塊', unitPrice: 145 },
+      { vendor: '日岱企業', materialName: '馬斯卡彭乳酪',    spec: '500g／盒',       unit: '盒', unitPrice: 310 },
+      { vendor: '日岱企業', materialName: '奶油乳酪',        spec: '1kg／塊',        unit: '塊', unitPrice: 280 },
+      { vendor: '日岱企業', materialName: '希臘優格',        spec: '1kg／桶',        unit: '桶', unitPrice: 195 },
+      { vendor: '和興農產', materialName: '台灣鳳梨果泥',    spec: '1kg／包，冷凍',  unit: '包', unitPrice: 260 },
+      { vendor: '和興農產', materialName: '台灣草莓果泥',    spec: '500g／包，冷凍', unit: '包', unitPrice: 380 },
+      { vendor: '和興農產', materialName: '新鮮百香果汁',    spec: '500ml／瓶',      unit: '瓶', unitPrice: 180 },
+      { vendor: '和興農產', materialName: '洛神花濃縮汁',    spec: '500ml／瓶',      unit: '瓶', unitPrice: 210 },
+      { vendor: '嘉統食品', materialName: '赤藻糖醇',        spec: '1kg／袋',        unit: '袋', unitPrice: 390 },
+      { vendor: '嘉統食品', materialName: '低筋麵粉',        spec: '1kg／包',        unit: '包', unitPrice: 85  },
+      { vendor: '嘉統食品', materialName: '細砂糖',          spec: '1kg／包',        unit: '包', unitPrice: 55  },
+      { vendor: '嘉統食品', materialName: '無鋁泡打粉',      spec: '100g／罐',       unit: '罐', unitPrice: 75  },
+      { vendor: '嘉統食品', materialName: '玉米澱粉',        spec: '500g／包',       unit: '包', unitPrice: 48  },
+    ];
+
+    // 不重複廠商清單
+    const VENDORS = [...new Set(MATERIALS_DB.map((m) => m.vendor))];
+
+    /** 廠商搜尋建議：字首符合者排前面 */
+    function vendorSuggestions(db, query) {
+      const vendors = [...new Set(db.map((m) => m.vendor))];
+      const q = query.trim().toLowerCase();
+      if (!q) return vendors.map((v) => ({ label: v }));
+      const hits = vendors.filter((v) => v.toLowerCase().includes(q));
+      hits.sort((a, b) => {
+        const as = a.toLowerCase().startsWith(q), bs = b.toLowerCase().startsWith(q);
+        return as === bs ? 0 : as ? -1 : 1;
+      });
+      return hits.map((v) => ({ label: v }));
+    }
+
+    /** 原物料搜尋建議：依廠商過濾，顯示規格與單價 */
+    function materialSuggestions(db, vendor, query) {
+      if (!vendor) return [];
+      const q = query.trim().toLowerCase();
+      let pool = db.filter((m) => m.vendor === vendor);
+      if (q) pool = pool.filter((m) => m.materialName.toLowerCase().includes(q));
+      return pool.map((m) => ({
+        label: m.materialName,
+        sub:   `${m.spec} · NT$${fmtN(m.unitPrice)}`,
+        data:  m,
+      }));
+    }
+
+    const STATUS = {
+      draft:     { label: '草稿',  pill: 'bg-[#F4F1EC] text-[#8FA89A] border border-[#D4C9BC]' },
+      submitted: { label: '已送出', pill: 'bg-[#EEF3E8] text-[#6B7A3E] border border-[#C5D4B0]' },
+    };
+
+    // ════════════════════════════════════════════════════════════════
+    //  SVG Icons
+    // ════════════════════════════════════════════════════════════════
+    const Ico = {
+      Edit:   () => <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 013.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z"/></svg>,
+      Trash:  () => <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg>,
+      Check:  () => <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7"/></svg>,
+      X:      () => <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12"/></svg>,
+      Plus:   () => <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M12 4v16m8-8H4"/></svg>,
+      Back:   () => <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}><path strokeLinecap="round" strokeLinejoin="round" d="M15 19l-7-7 7-7"/></svg>,
+      Print:  () => <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4H7v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z"/></svg>,
+      Arrow:  () => <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}><path strokeLinecap="round" strokeLinejoin="round" d="M9 5l7 7-7 7"/></svg>,
+    };
+
+    function Btn({ onClick, disabled, children, className = '' }) {
+      return (
+        <button onClick={onClick} disabled={disabled}
+          className={`flex items-center gap-1.5 transition-all active:scale-95 ${className}`}>
+          {children}
+        </button>
+      );
+    }
+
+    function IcoBtn({ onClick, title, children, className = '' }) {
+      return (
+        <button onClick={onClick} title={title}
+          className={`w-7 h-7 flex items-center justify-center rounded-lg transition-all hover:scale-105 active:scale-95 ${className}`}>
+          {children}
+        </button>
+      );
+    }
+
+    // ════════════════════════════════════════════════════════════════
+    //  Shared Layout
+    // ════════════════════════════════════════════════════════════════
+    function Header({ onBack }) {
+      return (
+        <header
+          className="w-full flex items-center justify-between px-10 cursor-pointer select-none"
+          style={{ backgroundColor: '#52171C', height: '110px', boxShadow: '0 4px 32px rgba(82,23,28,.18)' }}
+          onClick={onBack}
+          title="返回叫貨單列表"
+        >
+          {/* Logo placeholder */}
+          <div className="flex items-center justify-center w-[72px] h-[72px] rounded-2xl bg-white/10 border border-white/20 shrink-0">
+            <span className="text-white/40 text-[10px] tracking-widest uppercase">LOGO</span>
+          </div>
+
+          <div className="flex flex-col items-end gap-1">
+            <span className="text-sm font-semibold tracking-[0.2em] uppercase" style={{ color: '#74A5BE' }}>
+              VANHUA HUS CO., LTD.
+            </span>
+            <span className="text-[11px] font-light tracking-widest uppercase text-white/30">
+              Procurement System
+            </span>
+          </div>
+        </header>
+      );
+    }
+
+    // ════════════════════════════════════════════════════════════════
+    //  Table sub-components
+    // ════════════════════════════════════════════════════════════════
+    const TH_COLS = [
+      { l: '#',        w: 'w-10',  align: 'text-center' },
+      { l: '廠商',     w: 'w-28',  align: 'text-left'   },
+      { l: '原物料名稱', w: '',    align: 'text-left'   },
+      { l: '規格',     w: 'w-32',  align: 'text-left'   },
+      { l: '數量',     w: 'w-16',  align: 'text-right'  },
+      { l: '單位',     w: 'w-14',  align: 'text-center' },
+      { l: '單價',     w: 'w-20',  align: 'text-right'  },
+      { l: '小計',     w: 'w-24',  align: 'text-right'  },
+      { l: '',         w: 'w-20',  align: 'text-center' },
+    ];
+
+    function THead() {
+      return (
+        <thead>
+          <tr className="bg-[#2C1A1D]">
+            {TH_COLS.map((c, i) => (
+              <th key={i} className={`py-3.5 px-3 text-[10px] font-semibold tracking-[0.18em] uppercase text-white/70 ${c.w} ${c.align}`}>
+                {c.l}
+              </th>
+            ))}
+          </tr>
+        </thead>
+      );
+    }
+
+    function VendorBand({ vendor }) {
+      return (
+        <tr>
+          <td colSpan={9} className="px-4 py-2 bg-[#EEE8E2]">
+            <span className="text-[9px] font-semibold tracking-[0.22em] uppercase text-[#7B2D3E]">
+              {vendor}
+            </span>
+          </td>
+        </tr>
+      );
+    }
+
+    /* ── Display Row ── */
+    function DRow({ row, idx, even, onEdit, onDel }) {
+      const amount = sub(row.quantity, row.unitPrice);
+      return (
+        <tr className={`orow ${even ? 'bg-[#FAFAF9]' : 'bg-white'}`}>
+          <td className="py-3.5 px-3 text-center text-[11px] text-gray-300 tabular">{String(idx + 1).padStart(2, '0')}</td>
+          <td className="py-3.5 px-3 text-xs text-gray-400">{row.vendor}</td>
+          <td className="py-3.5 px-3 text-sm font-medium text-[#2C1A1D]">{row.materialName}</td>
+          <td className="py-3.5 px-3 text-xs text-gray-400">{row.spec}</td>
+          <td className="py-3.5 px-3 text-right text-sm tabular text-gray-600">{row.quantity}</td>
+          <td className="py-3.5 px-3 text-center text-xs text-gray-400">{row.unit}</td>
+          <td className="py-3.5 px-3 text-right text-sm tabular text-gray-600">{fmtN(row.unitPrice)}</td>
+          <td className="py-3.5 px-3 text-right text-sm font-semibold tabular text-[#52171C]">{fmtN(amount)}</td>
+          <td className="py-3.5 px-3">
+            <div className="flex items-center gap-1.5 justify-center">
+              <IcoBtn onClick={() => onEdit(row)} title="編輯"
+                className="text-gray-300 hover:text-[#7B2D3E] hover:bg-[#FDF6F0]">
+                <Ico.Edit />
+              </IcoBtn>
+              <IcoBtn onClick={() => onDel(row.id)} title="刪除"
+                className="text-gray-300 hover:text-red-400 hover:bg-red-50">
+                <Ico.Trash />
+              </IcoBtn>
+            </div>
+          </td>
+        </tr>
+      );
+    }
+
+    /* ── Edit Row (inline) ── */
+    function ERow({ row, idx, even, onSave, onCancel }) {
+      const [d, setD] = useState({ ...row });
+      const s = (k) => (e) => setD((p) => ({ ...p, [k]: e.target.value }));
+      const preview = sub(d.quantity, d.unitPrice);
+
+      return (
+        <tr className="bg-[#FFF8F5] ring-1 ring-inset ring-[#D4A0A0]/50">
+          <td className="py-2 px-3 text-center text-[11px] text-gray-300 tabular">{String(idx + 1).padStart(2, '0')}</td>
+          <td className="py-2 px-2"><input className="ei" value={d.vendor}       onChange={s('vendor')} /></td>
+          <td className="py-2 px-2"><input className="ei" value={d.materialName} onChange={s('materialName')} /></td>
+          <td className="py-2 px-2"><input className="ei" value={d.spec}         onChange={s('spec')} /></td>
+          <td className="py-2 px-2"><input className="ei text-right tabular" type="number" value={d.quantity}  onChange={s('quantity')} /></td>
+          <td className="py-2 px-2"><input className="ei text-center" value={d.unit}     onChange={s('unit')} /></td>
+          <td className="py-2 px-2"><input className="ei text-right tabular" type="number" value={d.unitPrice} onChange={s('unitPrice')} /></td>
+          <td className="py-2 px-3 text-right text-sm font-semibold tabular text-[#52171C]">{fmtN(preview)}</td>
+          <td className="py-2 px-3">
+            <div className="flex items-center gap-1 justify-center">
+              <IcoBtn onClick={() => onSave({ ...d, quantity: +d.quantity, unitPrice: +d.unitPrice })} title="儲存"
+                className="bg-[#EEF3E8] text-[#6B7A3E] hover:bg-[#d8eac8]"><Ico.Check /></IcoBtn>
+              <IcoBtn onClick={onCancel} title="取消"
+                className="bg-gray-50 text-gray-400 hover:bg-gray-100"><Ico.X /></IcoBtn>
+            </div>
+          </td>
+        </tr>
+      );
+    }
+
+    /* ── Highlight matching text ── */
+    function Hl({ text, query }) {
+      if (!query) return <>{text}</>;
+      const i = text.toLowerCase().indexOf(query.toLowerCase());
+      if (i === -1) return <>{text}</>;
+      return (
+        <>
+          {text.slice(0, i)}
+          <mark>{text.slice(i, i + query.length)}</mark>
+          {text.slice(i + query.length)}
+        </>
+      );
+    }
+
+    /* ── Autocomplete Input ──
+       suggestions: [{ label, sub?, data? }, ...]
+       onSelect:    (suggestion) => void
+    ── */
+    function AC({ value, onChange, onSelect, suggestions, placeholder, disabled = false, inputRef }) {
+      const [open, setOpen]   = useState(false);
+      const [active, setActive] = useState(0);
+      const wrapRef = useRef(null);
+
+      // Reset highlight index whenever suggestions list changes
+      useEffect(() => { setActive(0); }, [suggestions.length]);
+
+      // Close on outside click
+      useEffect(() => {
+        function handler(e) {
+          if (wrapRef.current && !wrapRef.current.contains(e.target)) setOpen(false);
+        }
+        document.addEventListener('mousedown', handler);
+        return () => document.removeEventListener('mousedown', handler);
+      }, []);
+
+      function onKey(e) {
+        if (!open) {
+          if (e.key === 'ArrowDown' && suggestions.length) { setOpen(true); e.preventDefault(); }
+          return;
+        }
+        if (e.key === 'ArrowDown')  { setActive((i) => Math.min(i + 1, suggestions.length - 1)); e.preventDefault(); }
+        if (e.key === 'ArrowUp')    { setActive((i) => Math.max(i - 1, 0)); e.preventDefault(); }
+        if (e.key === 'Escape')     { setOpen(false); }
+        if (e.key === 'Enter' || e.key === 'Tab') {
+          if (suggestions[active]) { onSelect(suggestions[active]); setOpen(false); }
+          if (e.key === 'Enter') e.preventDefault();
+        }
+      }
+
+      return (
+        <div ref={wrapRef} style={{ position: 'relative' }}>
+          <input
+            ref={inputRef}
+            className={`ei${disabled ? ' opacity-50 cursor-not-allowed' : ''}`}
+            value={value}
+            placeholder={placeholder}
+            disabled={disabled}
+            autoComplete="off"
+            onChange={(e) => { onChange(e.target.value); setOpen(true); }}
+            onFocus={() => { if (suggestions.length) setOpen(true); }}
+            onKeyDown={onKey}
+          />
+          {open && suggestions.length > 0 && (
+            <ul className="ac-drop">
+              {suggestions.map((s, i) => (
+                <li
+                  key={i}
+                  className={`ac-item${i === active ? ' active' : ''}`}
+                  onMouseDown={(e) => { e.preventDefault(); onSelect(s); setOpen(false); }}
+                  onMouseEnter={() => setActive(i)}
+                >
+                  <Hl text={s.label} query={value} />
+                  {s.sub && <div className="sub">{s.sub}</div>}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      );
+    }
+
+    /* ── Add Row Modal ── */
+    function AddModal({ onAdd, onClose, materials }) {
+      const [vendor,       setVendor]       = useState('');
+      const [materialName, setMaterialName] = useState('');
+      const [spec,         setSpec]         = useState('');
+      const [unit,         setUnit]         = useState('');
+      const [unitPrice,    setUnitPrice]    = useState('');
+      const [quantity,     setQuantity]     = useState('');
+      const [autoFilled,   setAutoFilled]   = useState(false);
+
+      const qtyRef = useRef(null);
+
+      const vSugg = useMemo(() => vendorSuggestions(materials, vendor),            [materials, vendor]);
+      const mSugg = useMemo(() => materialSuggestions(materials, vendor, materialName), [materials, vendor, materialName]);
+
+      const preview = sub(quantity || 0, unitPrice || 0);
+      const ok = vendor && materialName && +quantity > 0 && +unitPrice > 0;
+
+      function selectVendor(s) {
+        setVendor(s.label);
+        // 換廠商時清空原物料相關欄位
+        setMaterialName(''); setSpec(''); setUnit(''); setUnitPrice(''); setAutoFilled(false);
+      }
+
+      function selectMaterial(s) {
+        setMaterialName(s.label);
+        if (s.data) {
+          setSpec(s.data.spec);
+          setUnit(s.data.unit);
+          setUnitPrice(String(s.data.unitPrice));
+          setAutoFilled(true);
+          // 自動跳到數量欄
+          setTimeout(() => qtyRef.current?.focus(), 50);
+        }
+      }
+
+      function handleAdd() {
+        if (!ok) return;
+        onAdd({ id: uid(), vendor, materialName, spec, unit, quantity: +quantity, unitPrice: +unitPrice });
+      }
+
+      const filledCls = autoFilled ? 'ei-filled' : '';
+
+      return (
+        <div className="overlay" onClick={(e) => e.target === e.currentTarget && onClose()}>
+          <div className="bg-white rounded-[24px] shadow-2xl w-full max-w-md p-8 fade-in">
+
+            {/* Header */}
+            <div className="flex items-center justify-between mb-6">
+              <h2 className="font-serif font-light text-xl tracking-wide text-[#2C1A1D]">新增品項</h2>
+              <button onClick={onClose} className="text-gray-300 hover:text-gray-500 transition-colors"><Ico.X /></button>
+            </div>
+
+            <div className="flex flex-col gap-4">
+
+              {/* 廠商 */}
+              <div>
+                <label className="block text-[9px] font-semibold tracking-[0.2em] uppercase text-gray-400 mb-1.5">廠商</label>
+                <AC
+                  value={vendor}
+                  onChange={(v) => { setVendor(v); setMaterialName(''); setSpec(''); setUnit(''); setUnitPrice(''); setAutoFilled(false); }}
+                  onSelect={selectVendor}
+                  suggestions={vSugg}
+                  placeholder="輸入廠商名稱（例：冠）"
+                />
+              </div>
+
+              {/* 原物料名稱 */}
+              <div>
+                <label className="block text-[9px] font-semibold tracking-[0.2em] uppercase text-gray-400 mb-1.5">
+                  原物料名稱
+                  {vendor && <span className="ml-2 text-[#D4A0A0] normal-case tracking-normal">（{vendor} 的品項）</span>}
+                </label>
+                <AC
+                  value={materialName}
+                  onChange={(v) => { setMaterialName(v); setAutoFilled(false); }}
+                  onSelect={selectMaterial}
+                  suggestions={mSugg}
+                  placeholder={vendor ? `搜尋 ${vendor} 的品項...` : '請先選廠商'}
+                  disabled={!vendor}
+                />
+              </div>
+
+              {/* 規格 */}
+              <div>
+                <label className="block text-[9px] font-semibold tracking-[0.2em] uppercase text-gray-400 mb-1.5">
+                  規格
+                  {autoFilled && <span className="ml-2 text-[#8FA89A] normal-case tracking-normal text-[9px]">自動帶入</span>}
+                </label>
+                <input className={`ei ${filledCls}`} value={spec} onChange={(e) => setSpec(e.target.value)} placeholder="例：1kg／包" />
+              </div>
+
+              {/* 數量 + 單位 */}
+              <div className="grid grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-[9px] font-semibold tracking-[0.2em] uppercase text-gray-400 mb-1.5">數量</label>
+                  <input ref={qtyRef} className="ei text-right tabular" type="number" inputMode="numeric" value={quantity}
+                    onChange={(e) => setQuantity(e.target.value)} placeholder="0" />
+                </div>
+                <div>
+                  <label className="block text-[9px] font-semibold tracking-[0.2em] uppercase text-gray-400 mb-1.5">
+                    單位
+                    {autoFilled && <span className="ml-1 text-[#8FA89A] normal-case tracking-normal text-[9px]">自動</span>}
+                  </label>
+                  <input className={`ei text-center ${filledCls}`} value={unit}
+                    onChange={(e) => setUnit(e.target.value)} placeholder="包" />
+                </div>
+              </div>
+
+              {/* 單價 */}
+              <div>
+                <label className="block text-[9px] font-semibold tracking-[0.2em] uppercase text-gray-400 mb-1.5">
+                  單價（NT$）
+                  {autoFilled && <span className="ml-2 text-[#8FA89A] normal-case tracking-normal text-[9px]">自動帶入</span>}
+                </label>
+                <input className={`ei text-right tabular ${filledCls}`} type="number" value={unitPrice}
+                  onChange={(e) => setUnitPrice(e.target.value)} placeholder="0" />
+              </div>
+            </div>
+
+            {/* Subtotal preview */}
+            <div className="mt-5 flex items-center justify-between px-4 py-3 rounded-xl bg-[#FAF6F0]">
+              <span className="text-[9px] font-semibold tracking-widest uppercase text-gray-400">小計預覽</span>
+              <span className="text-lg font-semibold tabular text-[#52171C]">NT$&thinsp;{fmtN(preview)}</span>
+            </div>
+
+            {/* Actions */}
+            <div className="mt-6 flex gap-3 justify-end">
+              <Btn onClick={onClose} className="px-5 py-2.5 rounded-full text-xs font-semibold tracking-widest uppercase text-gray-400 bg-gray-50 hover:bg-gray-100">
+                取消
+              </Btn>
+              <Btn onClick={handleAdd} disabled={!ok}
+                className={`px-6 py-2.5 rounded-full text-xs font-semibold tracking-widest uppercase text-white ${ok ? 'bg-[#52171C] hover:bg-[#7B2D3E]' : 'bg-gray-200 text-gray-400 cursor-not-allowed'}`}>
+                <Ico.Plus /> 新增
+              </Btn>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    /* ── Delete Order Confirm Modal ── */
+    function DeleteOrderModal({ order, onConfirm, onCancel }) {
+      const total = order.rows.reduce((s, r) => s + sub(r.quantity, r.unitPrice), 0);
+      return (
+        <div className="overlay" onClick={(e) => e.target === e.currentTarget && onCancel()}>
+          <div className="bg-white rounded-[24px] shadow-2xl w-full max-w-sm p-8 fade-in">
+            <div className="flex flex-col items-center text-center gap-3 mb-6">
+              {/* Warning icon */}
+              <div className="w-12 h-12 rounded-full bg-red-50 flex items-center justify-center">
+                <svg className="w-5 h-5 text-red-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v4m0 4h.01M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z" />
+                </svg>
+              </div>
+              <h2 className="font-serif font-light text-xl text-[#2C1A1D]">確認刪除此叫貨單？</h2>
+              <p className="text-xs text-gray-400 leading-relaxed">
+                此操作無法復原。
+              </p>
+            </div>
+
+            {/* Order summary */}
+            <div className="flex flex-col gap-1.5 px-5 py-4 rounded-xl bg-[#FAF6F0] mb-6">
+              <div className="flex justify-between text-xs">
+                <span className="text-gray-400">叫貨單編號</span>
+                <span className="font-semibold text-[#2C1A1D] tabular">{order.id}</span>
+              </div>
+              <div className="flex justify-between text-xs">
+                <span className="text-gray-400">日期</span>
+                <span className="text-gray-600">{order.date}</span>
+              </div>
+              <div className="flex justify-between text-xs">
+                <span className="text-gray-400">品項數</span>
+                <span className="text-gray-600">{order.rows.length} 項</span>
+              </div>
+              <div className="flex justify-between text-xs mt-1 pt-2 border-t border-[#EEE8E2]">
+                <span className="text-gray-400">金額合計</span>
+                <span className="font-semibold tabular text-[#52171C]">NT$&thinsp;{fmtN(total)}</span>
+              </div>
+            </div>
+
+            <div className="flex gap-3">
+              <Btn onClick={onCancel}
+                className="flex-1 justify-center py-2.5 rounded-full text-xs font-semibold tracking-widest uppercase text-gray-500 bg-gray-50 hover:bg-gray-100">
+                取消
+              </Btn>
+              <Btn onClick={onConfirm}
+                className="flex-1 justify-center py-2.5 rounded-full text-xs font-semibold tracking-widest uppercase text-white bg-red-400 hover:bg-red-500">
+                確認刪除
+              </Btn>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    // ════════════════════════════════════════════════════════════════
+    //  ORDER LIST VIEW
+    // ════════════════════════════════════════════════════════════════
+    function ListView({ orders, onOpen, onNew, onDelete }) {
+      const [pendingDelete, setPendingDelete] = useState(null); // order object to delete
+
+      return (
+        <div className="px-8 py-8 fade-in">
+          {/* Section header */}
+          <div className="flex items-end justify-between mb-5">
+            <div>
+              <h2 className="font-serif font-light text-2xl tracking-wide text-[#2C1A1D]">叫貨單列表</h2>
+              <p className="text-[11px] font-light tracking-widest text-gray-400 mt-1 uppercase">Order History</p>
+            </div>
+            <Btn onClick={onNew}
+              className="np px-5 py-2.5 rounded-full text-xs font-semibold tracking-widest uppercase text-white bg-[#52171C] hover:bg-[#7B2D3E] shadow-sm">
+              <Ico.Plus /> 建立新叫貨單
+            </Btn>
+          </div>
+
+          <div className="w-full h-px bg-gradient-to-r from-[#D4A0A0]/40 via-[#D4A0A0]/10 to-transparent mb-6" />
+
+          {/* Cards */}
+          {orders.length === 0 ? (
+            <div className="flex flex-col items-center justify-center py-24 text-gray-300 gap-3">
+              <span className="text-4xl">📋</span>
+              <span className="text-sm tracking-wider">尚無叫貨單</span>
+            </div>
+          ) : (
+            <div className="flex flex-col gap-2.5">
+              {orders.map((o) => {
+                const total = o.rows.reduce((s, r) => s + sub(r.quantity, r.unitPrice), 0);
+                return (
+                  <div
+                    key={o.id}
+                    className="group flex items-center gap-5 px-6 py-4 bg-white rounded-2xl transition-all hover:-translate-y-0.5"
+                    style={{ boxShadow: '0 1px 10px rgba(44,26,29,.07)' }}
+                  >
+                    {/* Clickable main area */}
+                    <div className="flex items-center gap-5 flex-1 min-w-0 cursor-pointer" onClick={() => onOpen(o.id)}>
+                      {/* ID + date */}
+                      <div className="w-36 shrink-0">
+                        <div className="text-xs font-semibold text-[#2C1A1D] tabular">{o.id}</div>
+                        <div className="text-[10px] text-gray-400 mt-0.5">{o.date}</div>
+                      </div>
+
+                      {/* Status pill */}
+                      <span className={`shrink-0 text-[9px] font-semibold tracking-[0.15em] uppercase px-2.5 py-1 rounded-full ${STATUS[o.status].pill}`}>
+                        {STATUS[o.status].label}
+                      </span>
+
+                      {/* Item count */}
+                      <span className="flex-1 text-xs text-gray-400">
+                        {o.rows.length} 個品項
+                      </span>
+
+                      {/* Total */}
+                      <span className="text-sm font-semibold tabular text-[#52171C] shrink-0">
+                        NT$&thinsp;{fmtN(total)}
+                      </span>
+                    </div>
+
+                    {/* Delete button */}
+                    <IcoBtn
+                      onClick={(e) => { e.stopPropagation(); setPendingDelete(o); }}
+                      title="刪除此叫貨單"
+                      className="np shrink-0 text-gray-200 hover:text-red-400 hover:bg-red-50 ml-1"
+                    >
+                      <Ico.Trash />
+                    </IcoBtn>
+
+                    {/* Arrow */}
+                    <span className="text-gray-200 group-hover:text-[#D4A0A0] transition-colors cursor-pointer" onClick={() => onOpen(o.id)}>
+                      <Ico.Arrow />
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Delete confirmation modal */}
+          {pendingDelete && (
+            <DeleteOrderModal
+              order={pendingDelete}
+              onConfirm={() => { onDelete(pendingDelete.id); setPendingDelete(null); }}
+              onCancel={() => setPendingDelete(null)}
+            />
+          )}
+        </div>
+      );
+    }
+
+    // ════════════════════════════════════════════════════════════════
+    //  ORDER DETAIL VIEW
+    // ════════════════════════════════════════════════════════════════
+    function DetailView({ order, onBack, onUpdate, materials }) {
+      const [rows,       setRows]       = useState(order.rows);
+      const [note,       setNote]       = useState(order.note || '');
+      const [status,     setStatus]     = useState(order.status);
+      const [editId,     setEditId]     = useState(null);
+      const [showAdd,    setShowAdd]    = useState(false);
+      const [savedMsg,   setSavedMsg]   = useState('');
+      const [exporting,  setExporting]  = useState(false);
+      const contentRef = useRef(null);
+
+      const total       = useMemo(() => rows.reduce((s, r) => s + sub(r.quantity, r.unitPrice), 0), [rows]);
+      const groups      = useMemo(() => byVendor(rows), [rows]);
+
+      /* flat index map: row.id → global index */
+      const idxMap = useMemo(() => {
+        const m = {};
+        rows.forEach((r, i) => { m[r.id] = i; });
+        return m;
+      }, [rows]);
+
+      function saveRow(updated) {
+        setRows((rs) => rs.map((r) => r.id === updated.id ? updated : r));
+        setEditId(null);
+      }
+
+      function delRow(id) {
+        setRows((rs) => rs.filter((r) => r.id !== id));
+      }
+
+      function addRow(newRow) {
+        setRows((rs) => [...rs, newRow]);
+        setShowAdd(false);
+      }
+
+      async function persist() {
+        const updated = { ...order, rows, note, status };
+        onUpdate(updated);
+        await gasSaveOrder(updated);
+        setSavedMsg('已儲存 ✓');
+        setTimeout(() => setSavedMsg(''), 2200);
+      }
+
+      async function handleExport() {
+        if (!contentRef.current || exporting) return;
+        setExporting(true);
+
+        // 截圖前隱藏所有 .np 元素（html2canvas 不吃 @media print）
+        const npEls = contentRef.current.querySelectorAll('.np');
+        npEls.forEach((el) => (el.style.visibility = 'hidden'));
+
+        try {
+          await exportPdf({ ...order, rows, note, status }, contentRef.current);
+        } finally {
+          npEls.forEach((el) => (el.style.visibility = ''));
+          setExporting(false);
+        }
+      }
+
+      return (
+        <div className="fade-in">
+          {/* ── Toolbar ── */}
+          <div className="np flex items-center justify-between px-8 pt-6 pb-1">
+            <Btn onClick={onBack} className="text-xs font-semibold tracking-widest uppercase text-gray-400 hover:text-[#52171C]">
+              <Ico.Back /> 叫貨單列表
+            </Btn>
+
+            <div className="flex items-center gap-2.5">
+              {/* Status */}
+              <select value={status} onChange={(e) => setStatus(e.target.value)}
+                className={`text-[9px] font-semibold tracking-widest uppercase px-3 py-1.5 rounded-full border-0 outline-none cursor-pointer ${STATUS[status].pill}`}>
+                <option value="draft">草稿</option>
+                <option value="submitted">已送出</option>
+              </select>
+
+              {/* Save */}
+              <Btn onClick={persist}
+                className={`px-4 py-2 rounded-full text-xs font-semibold tracking-widest uppercase transition-colors ${savedMsg ? 'bg-[#EEF3E8] text-[#6B7A3E]' : 'bg-[#52171C] text-white hover:bg-[#7B2D3E]'}`}>
+                {savedMsg || '儲存'}
+              </Btn>
+
+              {/* Export PDF */}
+              <Btn onClick={handleExport} disabled={exporting}
+                className={`px-4 py-2 rounded-full text-xs font-semibold tracking-widest uppercase transition-all
+                  ${exporting ? 'bg-gray-50 text-gray-300 cursor-wait' : 'text-gray-400 bg-gray-50 hover:bg-gray-100'}`}>
+                <Ico.Print /> {exporting ? '產生中…' : '存成 PDF'}
+              </Btn>
+            </div>
+          </div>
+
+          {/* ══ 可列印區塊：ref 指向這裡，exportPdf 截圖範圍 ══ */}
+          <div ref={contentRef} className="bg-white">
+
+          {/* ── Order info ── */}
+          <div className="px-8 pt-5 pb-4">
+            <div className="flex items-baseline gap-3 flex-wrap">
+              <h1 className="font-serif font-light text-[28px] tracking-[0.06em] text-[#2C1A1D]">
+                vanhua 叫貨表
+              </h1>
+              <span className={`np text-[9px] font-semibold tracking-[0.2em] uppercase px-2.5 py-1 rounded-full ${STATUS[status].pill}`}>
+                {STATUS[status].label}
+              </span>
+            </div>
+            <div className="flex items-center gap-5 mt-2 flex-wrap">
+              <span className="text-[11px] font-light tracking-widest text-gray-400 uppercase">
+                Order Date&ensp;/&ensp;{order.date}
+              </span>
+              <span className="text-[11px] font-light tracking-widest text-gray-400 uppercase">
+                {order.id}
+              </span>
+            </div>
+            <div className="mt-4 w-full h-px bg-gradient-to-r from-[#D4A0A0]/40 via-[#D4A0A0]/10 to-transparent" />
+          </div>
+
+          {/* ── Table ── */}
+          <div className="px-6 pb-2 overflow-x-auto">
+            <table className="w-full min-w-[760px] border-collapse">
+              <THead />
+              <tbody>
+                {groups.flatMap(([vendor, vRows]) => [
+                  <VendorBand key={`vb_${vendor}`} vendor={vendor} />,
+                  ...vRows.map((row) =>
+                    editId === row.id
+                      ? <ERow key={row.id} row={row} idx={idxMap[row.id]} even={idxMap[row.id] % 2 === 0}
+                          onSave={saveRow} onCancel={() => setEditId(null)} />
+                      : <DRow  key={row.id} row={row} idx={idxMap[row.id]} even={idxMap[row.id] % 2 === 0}
+                          onEdit={(r) => setEditId(r.id)} onDel={delRow} />
+                  ),
+                ])}
+              </tbody>
+            </table>
+          </div>
+
+          {/* ── Add row button ── */}
+          <div className="np flex justify-center mt-4">
+            <Btn onClick={() => setShowAdd(true)}
+              className="px-5 py-2 rounded-full text-xs font-semibold tracking-widest uppercase text-[#7B2D3E] bg-[#FDF6F0] border border-[#E8C4C0] hover:bg-[#F9E2DB]">
+              <Ico.Plus /> 新增品項
+            </Btn>
+          </div>
+
+          {/* ── Total ── */}
+          <div className="flex justify-end mt-5 px-8">
+            <div className="flex flex-col items-end gap-1 px-7 py-4 rounded-[18px] bg-[#FAF6F0]"
+              style={{ boxShadow: '0 2px 16px rgba(82,23,28,.07)' }}>
+              <span className="text-[9px] font-semibold tracking-[0.22em] uppercase text-gray-400">Total Amount</span>
+              <span className="text-2xl font-semibold tabular text-[#2C1A1D]">NT$&thinsp;{fmtN(total)}</span>
+            </div>
+          </div>
+
+          {/* ── Footer / Remarks ── */}
+          <div className="px-8 mt-6 pb-10">
+            <div className="flex items-stretch gap-6 px-7 py-5 rounded-2xl bg-[#F4F1EC]" style={{ minHeight: '80px' }}>
+              <div className="flex-1 flex flex-col justify-center gap-1.5">
+                <span className="text-[9px] font-semibold tracking-[0.22em] uppercase text-gray-300">Remarks</span>
+                <input
+                  className="text-xs text-gray-500 bg-transparent border-b border-gray-200 outline-none focus:border-[#D4A0A0] pb-0.5 w-full transition-colors"
+                  value={note}
+                  onChange={(e) => setNote(e.target.value)}
+                  placeholder="輸入備註..."
+                />
+              </div>
+              <div className="w-px bg-gray-200 self-stretch" />
+              <div className="w-32 flex flex-col justify-center gap-1 shrink-0">
+                <span className="text-[9px] font-semibold tracking-[0.22em] uppercase text-gray-300">Ordered By</span>
+                <span className="text-xs text-gray-500">李可凡 · VANHUA HUS</span>
+              </div>
+              <div className="w-px bg-gray-200 self-stretch" />
+              <div className="w-32 flex flex-col justify-end gap-1 shrink-0">
+                <div className="border-b border-gray-300 w-full mb-1" />
+                <span className="text-[9px] font-semibold tracking-[0.22em] uppercase text-gray-300">Signature</span>
+              </div>
+            </div>
+          </div>
+
+          </div>{/* end contentRef */}
+
+          {/* Add row modal */}
+          {showAdd && <AddModal onAdd={addRow} onClose={() => setShowAdd(false)} materials={materials} />}
+        </div>
+      );
+    }
+
+    // ════════════════════════════════════════════════════════════════
+    //  Mobile Detection
+    // ════════════════════════════════════════════════════════════════
+    function useIsMobile() {
+      const check = () =>
+        window.innerWidth < 768 ||
+        window.screen.width < 768 ||
+        /iPhone|iPad|iPod|Android/i.test(navigator.userAgent);
+      const [mobile, setMobile] = useState(check);
+      useEffect(() => {
+        const mq = window.matchMedia('(max-width: 767px)');
+        const handler = () => setMobile(check());
+        mq.addEventListener('change', handler);
+        return () => mq.removeEventListener('change', handler);
+      }, []);
+      return mobile;
+    }
+
+    // ════════════════════════════════════════════════════════════════
+    //  MOBILE LIST VIEW
+    // ════════════════════════════════════════════════════════════════
+    function MobileListView({ orders, onOpen, onNew, onDelete }) {
+      const [pendingDelete, setPendingDelete] = useState(null);
+
+      return (
+        <div className="flex flex-col min-h-screen bg-[#F7F5F2]">
+          {/* Header */}
+          <div style={{ backgroundColor: '#52171C' }} className="px-5 pt-12 pb-6">
+            <div className="text-[10px] font-semibold tracking-[0.2em] uppercase mb-1" style={{ color: '#74A5BE' }}>
+              VANHUA HUS CO., LTD.
+            </div>
+            <h1 className="font-serif font-light text-2xl text-white tracking-wide">叫貨單列表</h1>
+          </div>
+
+          {/* Order cards */}
+          <div className="flex-1 px-4 py-4 flex flex-col gap-3 pb-28">
+            {orders.length === 0 ? (
+              <div className="flex flex-col items-center justify-center py-24 text-gray-300 gap-3">
+                <span className="text-4xl">📋</span>
+                <span className="text-sm tracking-wider">尚無叫貨單</span>
+              </div>
+            ) : (
+              orders.map((o) => {
+                const total = o.rows.reduce((s, r) => s + sub(r.quantity, r.unitPrice), 0);
+                return (
+                  <div key={o.id}
+                    className="bg-white rounded-2xl p-5 flex items-center gap-3 active:scale-[0.98] transition-transform"
+                    style={{ boxShadow: '0 2px 12px rgba(44,26,29,.08)' }}
+                    onClick={() => onOpen(o.id)}
+                  >
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center gap-2 mb-1">
+                        <span className="text-sm font-semibold text-[#2C1A1D]">{o.id}</span>
+                        <span className={`text-[9px] font-semibold tracking-[0.15em] uppercase px-2 py-0.5 rounded-full ${STATUS[o.status].pill}`}>
+                          {STATUS[o.status].label}
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-gray-400">{fmtDate(o.date)} · {o.rows.length} 個品項</div>
+                      <div className="text-base font-semibold tabular text-[#52171C] mt-1.5">NT$&thinsp;{fmtN(total)}</div>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        onClick={(e) => { e.stopPropagation(); setPendingDelete(o); }}
+                        className="w-9 h-9 flex items-center justify-center rounded-xl text-gray-200 active:bg-red-50 active:text-red-400"
+                      >
+                        <Ico.Trash />
+                      </button>
+                      <span className="text-gray-300"><Ico.Arrow /></span>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+
+          {/* FAB 建立新叫貨單 */}
+          <div className="fixed bottom-6 left-0 right-0 flex justify-center pointer-events-none">
+            <button onClick={onNew} className="pointer-events-auto flex items-center gap-2 px-7 py-4 rounded-full text-sm font-semibold tracking-widest uppercase text-white"
+              style={{ backgroundColor: '#52171C', boxShadow: '0 4px 20px rgba(82,23,28,.4)' }}>
+              <Ico.Plus /> 建立新叫貨單
+            </button>
+          </div>
+
+          {pendingDelete && (
+            <DeleteOrderModal
+              order={pendingDelete}
+              onConfirm={() => { onDelete(pendingDelete.id); setPendingDelete(null); }}
+              onCancel={() => setPendingDelete(null)}
+            />
+          )}
+        </div>
+      );
+    }
+
+    // ════════════════════════════════════════════════════════════════
+    //  MOBILE DETAIL VIEW
+    // ════════════════════════════════════════════════════════════════
+    function MobileDetailView({ order, onBack, onUpdate, materials }) {
+      const [rows,      setRows]      = useState(order.rows);
+      const [note,      setNote]      = useState(order.note || '');
+      const [status,    setStatus]    = useState(order.status);
+      const [showAdd,   setShowAdd]   = useState(false);
+      const [savedMsg,  setSavedMsg]  = useState('');
+      const [exporting, setExporting] = useState(false);
+      const contentRef = useRef(null);
+
+      const total  = useMemo(() => rows.reduce((s, r) => s + sub(r.quantity, r.unitPrice), 0), [rows]);
+      const groups = useMemo(() => byVendor(rows), [rows]);
+
+      function delRow(id) { setRows((rs) => rs.filter((r) => r.id !== id)); }
+      function addRow(newRow) { setRows((rs) => [...rs, newRow]); setShowAdd(false); }
+
+      async function persist() {
+        const updated = { ...order, rows, note, status };
+        onUpdate(updated);
+        await gasSaveOrder(updated);
+        setSavedMsg('已儲存 ✓');
+        setTimeout(() => setSavedMsg(''), 2200);
+      }
+
+      async function handleExportImage() {
+        if (!contentRef.current || exporting) return;
+        setExporting(true);
+        const npEls = contentRef.current.querySelectorAll('.np');
+        npEls.forEach((el) => (el.style.visibility = 'hidden'));
+        try {
+          await exportImage({ ...order, rows, note, status }, contentRef.current);
+        } finally {
+          npEls.forEach((el) => (el.style.visibility = ''));
+          setExporting(false);
+        }
+      }
+
+      return (
+        <div className="flex flex-col min-h-screen bg-[#F7F5F2]">
+
+          {/* Top bar */}
+          <div style={{ backgroundColor: '#52171C' }} className="np px-5 pt-12 pb-5">
+            <div className="flex items-center justify-between mb-3">
+              <button onClick={onBack} className="flex items-center gap-1 text-white/60 text-sm active:text-white">
+                <Ico.Back /> 返回
+              </button>
+              <select value={status} onChange={(e) => setStatus(e.target.value)}
+                className={`text-[9px] font-semibold tracking-widest uppercase px-3 py-1.5 rounded-full border-0 outline-none cursor-pointer ${STATUS[status].pill}`}>
+                <option value="draft">草稿</option>
+                <option value="submitted">已送出</option>
+              </select>
+            </div>
+            <div className="text-xl font-semibold text-white tabular">{order.id}</div>
+            <div className="text-[11px] text-white/40 mt-0.5">{fmtDate(order.date)}</div>
+          </div>
+
+          {/* 可截圖區塊 */}
+          <div ref={contentRef} className="bg-white flex-1">
+
+            {/* 訂單標題（截圖時顯示） */}
+            <div className="px-5 pt-5 pb-3">
+              <div className="text-[10px] font-semibold tracking-[0.2em] uppercase" style={{ color: '#74A5BE' }}>VANHUA HUS CO., LTD.</div>
+              <div className="flex items-center justify-between mt-1">
+                <div>
+                  <div className="text-lg font-serif font-light text-[#2C1A1D]">vanhua 叫貨表</div>
+                  <div className="text-[11px] text-gray-400 mt-0.5">{order.id} · {fmtDate(order.date)}</div>
+                </div>
+                <button onClick={() => setShowAdd(true)}
+                  className="np flex items-center gap-1 px-4 py-2 rounded-full text-xs font-semibold text-[#7B2D3E] bg-[#FDF6F0] border border-[#E8C4C0] active:bg-[#F9E2DB] whitespace-nowrap shrink-0">
+                  <Ico.Plus /> 新增品項
+                </button>
+              </div>
+              <div className="mt-3 w-full h-px bg-[#EEE8E2]" />
+            </div>
+
+            {/* 品項列表，依廠商分組 */}
+            <div className="px-5 pb-4">
+              {rows.length === 0 ? (
+                <div className="text-center py-12 text-gray-300 text-sm">尚無品項，點下方「新增品項」開始叫貨</div>
+              ) : (
+                groups.map(([vendor, vRows]) => (
+                  <div key={vendor} className="mb-5">
+                    <div className="text-[9px] font-semibold tracking-[0.22em] uppercase text-[#7B2D3E] mb-2 pb-1 border-b border-[#EEE8E2]">
+                      {vendor}
+                    </div>
+                    <div className="flex flex-col gap-0">
+                      {vRows.map((row) => (
+                        <div key={row.id} className="flex items-start gap-3 py-3 border-b border-[#F4F1EC]">
+                          <div className="flex-1 min-w-0">
+                            <div className="text-sm font-medium text-[#2C1A1D]">{row.materialName}</div>
+                            <div className="text-[11px] text-gray-400 mt-0.5">{row.spec}</div>
+                            <div className="text-xs text-gray-500 mt-1 tabular">
+                              {row.quantity} {row.unit} × NT${fmtN(row.unitPrice)}
+                            </div>
+                          </div>
+                          <div className="flex flex-col items-end gap-2 shrink-0">
+                            <span className="text-sm font-semibold tabular text-[#52171C]">
+                              NT${fmtN(sub(row.quantity, row.unitPrice))}
+                            </span>
+                            <button onClick={() => delRow(row.id)}
+                              className="np w-7 h-7 flex items-center justify-center rounded-lg text-gray-200 active:text-red-400 active:bg-red-50">
+                              <Ico.Trash />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+
+            {/* 合計 */}
+            <div className="mx-5 mb-4 flex items-center justify-between px-5 py-4 rounded-2xl bg-[#FAF6F0]">
+              <span className="text-[9px] font-semibold tracking-widest uppercase text-gray-400">Total Amount</span>
+              <span className="text-xl font-semibold tabular text-[#2C1A1D]">NT$&thinsp;{fmtN(total)}</span>
+            </div>
+
+            {/* 備註 */}
+            <div className="mx-5 mb-6 px-4 py-3 rounded-2xl bg-[#F4F1EC]">
+              <div className="text-[9px] font-semibold tracking-widest uppercase text-gray-400 mb-1.5">Remarks</div>
+              <input
+                className="text-xs text-gray-500 bg-transparent border-b border-gray-200 outline-none w-full pb-0.5"
+                value={note}
+                onChange={(e) => setNote(e.target.value)}
+                placeholder="輸入備註..."
+              />
+            </div>
+
+            {/* 頁尾簽名欄（截圖時可見） */}
+            <div className="mx-5 mb-8 flex items-center justify-between px-4 py-3 rounded-xl bg-[#F4F1EC]">
+              <div>
+                <div className="text-[9px] font-semibold tracking-widest uppercase text-gray-300 mb-0.5">Ordered By</div>
+                <div className="text-xs text-gray-500">李可凡 · VANHUA HUS</div>
+              </div>
+              <div className="w-24 border-b border-gray-300 mr-2">
+                <div className="text-[9px] font-semibold tracking-widest uppercase text-gray-300 mb-3">Signature</div>
+              </div>
+            </div>
+
+          </div>{/* end contentRef */}
+
+          {/* 底部操作列 */}
+          <div className="np sticky bottom-0 bg-white/90 backdrop-blur px-5 pt-4 pb-8 flex justify-center gap-3"
+            style={{ borderTop: '1px solid #EEE8E2' }}>
+            <button onClick={persist}
+              className={`px-8 py-3 rounded-full text-xs font-semibold whitespace-nowrap transition-colors ${savedMsg ? 'bg-[#EEF3E8] text-[#6B7A3E]' : 'bg-[#52171C] text-white active:bg-[#7B2D3E]'}`}>
+              {savedMsg || '儲存'}
+            </button>
+            <button onClick={handleExportImage} disabled={exporting}
+              className="flex items-center gap-1.5 px-6 py-3 rounded-full text-xs font-semibold bg-[#F4F1EC] text-gray-500 active:bg-gray-200 whitespace-nowrap">
+              <Ico.Print /> {exporting ? '處理中…' : '存成圖片'}
+            </button>
+          </div>
+
+          {showAdd && <AddModal onAdd={addRow} onClose={() => setShowAdd(false)} materials={materials} />}
+        </div>
+      );
+    }
+
+    // ════════════════════════════════════════════════════════════════
+    //  APP ROOT
+    // ════════════════════════════════════════════════════════════════
+    function App() {
+      const isMobile = useIsMobile();
+      const [view,      setView]      = useState('list');
+      const [orders,    setOrders]    = useState([]);
+      const [materials, setMaterials] = useState(MATERIALS_DB);
+      const [curId,     setCurId]     = useState(null);
+      const [loading,   setLoading]   = useState(true);
+      const [loadErr,   setLoadErr]   = useState(null);
+
+      async function loadData() {
+        setLoading(true);
+        setLoadErr(null);
+        try {
+          const [ords, mats] = await Promise.all([gasGetOrders(), gasGetMaterials()]);
+          setOrders(ords);
+          if (mats && mats.length) setMaterials(mats);
+        } catch (e) {
+          setLoadErr(e.message);
+          setOrders([]);
+        } finally {
+          setLoading(false);
+        }
+      }
+
+      useEffect(() => { loadData(); }, []);
+
+      const curOrder = orders.find((o) => o.id === curId) ?? null;
+
+      function openOrder(id) { setCurId(id); setView('detail'); }
+
+      function newOrder() {
+        const o = { id: nextOrderId(orders), date: today(), status: 'draft', note: '', rows: [] };
+        setOrders((p) => [o, ...p]);
+        openOrder(o.id);
+      }
+
+      function updateOrder(updated) {
+        setOrders((p) => p.map((o) => o.id === updated.id ? updated : o));
+      }
+
+      function deleteOrder(id) {
+        setOrders((p) => p.filter((o) => o.id !== id));
+        gasDeleteOrder(id);
+      }
+
+      // ── 手機版 ──────────────────────────────────────────────────
+      if (isMobile) {
+        if (loading) return (
+          <div className="flex justify-center items-center min-h-screen text-[#8FA89A] text-sm tracking-widest">
+            載入中…
+          </div>
+        );
+        if (view === 'list') return (
+          <MobileListView orders={orders} onOpen={openOrder} onNew={newOrder} onDelete={deleteOrder} />
+        );
+        if (view === 'detail' && curOrder) return (
+          <MobileDetailView
+            key={curOrder.id}
+            order={curOrder}
+            materials={materials}
+            onBack={() => setView('list')}
+            onUpdate={updateOrder}
+          />
+        );
+        return <MobileListView orders={orders} onOpen={openOrder} onNew={newOrder} onDelete={deleteOrder} />;
+      }
+
+      // ── 電腦版 ──────────────────────────────────────────────────
+      return (
+        <div className="w-full max-w-[1200px] mx-auto">
+          <Header onBack={() => setView('list')} />
+
+          {/* 載入中 */}
+          {loading && (
+            <div className="flex justify-center items-center py-20 text-[#8FA89A] text-sm tracking-widest">
+              載入中…
+            </div>
+          )}
+
+          {/* 載入失敗提示（非 stub 模式才顯示） */}
+          {!loading && loadErr && !IS_STUB && (
+            <div className="mx-6 mt-4 px-4 py-3 rounded-xl bg-[#FDF0F0] border border-[#E5C0C0] text-[#7B2D3E] text-sm flex items-center gap-3">
+              <span>⚠️ 無法連線 Google Sheets：{loadErr}</span>
+              <button onClick={loadData}
+                className="ml-auto px-3 py-1 rounded-lg bg-[#7B2D3E] text-white text-xs hover:bg-[#5a2030]">
+                重試
+              </button>
+            </div>
+          )}
+
+          {/* 主卡片 */}
+          {!loading && (
+            <div className="ps mx-6 mt-5 mb-6 rounded-[20px] bg-white overflow-hidden"
+              style={{ boxShadow: '0 2px 24px rgba(44,26,29,.08)' }}>
+
+              {view === 'list' && (
+                <ListView orders={orders} onOpen={openOrder} onNew={newOrder} onDelete={deleteOrder} />
+              )}
+
+              {view === 'detail' && curOrder && (
+                <DetailView
+                  key={curOrder.id}
+                  order={curOrder}
+                  materials={materials}
+                  onBack={() => setView('list')}
+                  onUpdate={updateOrder}
+                />
+              )}
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+  </script>
+</body>
+</html>
